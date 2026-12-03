@@ -3,10 +3,12 @@ from pathlib import Path
 
 import pytest
 
-# 让 rule_mining 能以顶层包方式导入（from rule_mining import ...），
-# 避免走 newclid 包的完整导入链（需要 numpy/matplotlib 等重依赖）。
-# 在完整环境（newclid 已安装）下同样有效。
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+# 让 rule_mining 能以顶层包方式导入（from rule_mining import ...）。
+# 关键：需要把其父目录 visualization 加入 sys.path，而不是 rule_mining 本身。
+# 注意 tests/ 目录刻意不放置 __init__.py，避免 pytest 沿包链一路导入 newclid。
+_HERE = Path(__file__).resolve()
+sys.path.insert(0, str(_HERE.parents[2]))  # .../visualization  -> rule_mining 可导入
+sys.path.insert(0, str(_HERE.parents[1]))  # .../rule_mining     -> 兜底
 
 
 @pytest.fixture

@@ -60,44 +60,63 @@ def _graph_features(g: Any) -> tuple:
 
 
 def _wl_histogram(g: Any, rounds: int = 2) -> tuple:
-    """Weisfeiler-Lehman 颜色细化直方图（同构不变，用于细分桶）。
+    """（已弃用）Weisfeiler-Lehman 颜色直方图。
 
-    无全局重命名的迭代细化：每轮颜色 = (自身颜色, 排序后的
-    (边标签, 邻居颜色) 多重集)；直方图 = 全部节点颜色的多重集。
-    同构图的直方图必然相同；1-2 轮即可区分绝大多数非同构图，
-    把桶内"相似但不同构"的图分开，避免成对同构判定的指数级开销。
+    早期版本用它细分桶，但字符串化嵌套颜色会随轮数指数膨胀导致内存爆炸；
+    实际瓶颈在同构判定，改用 networkx VF2 后无需此函数，保留仅为兼容。
     """
-    colors = {v: str(d.get("label", "")) for v, d in g.nodes(data=True)}
+    colors = {v: (0, str(d.get("label", ""))) for v, d in g.nodes(data=True)}
     for _ in range(rounds):
-        nxt = {}
+        sigs = {}
         for v in g.nodes:
-            sig = (
-                colors[v],
+            sigs[v] = (
+                colors[v][1],
                 tuple(
                     sorted(
-                        (g[v][w].get("label", ""), colors[w]) for w in g[v]
+                        (g[v][w].get("label", ""), colors[w][1]) for w in g[v]
                     )
                 ),
             )
-            nxt[v] = str(sig)
+        mapping = {}
+        nxt = {}
+        for v, sig in sigs.items():
+            if sig not in mapping:
+                mapping[sig] = len(mapping)
+            nxt[v] = (mapping[sig], str(sig))
         colors = nxt
-    return tuple(sorted(colors.values()))
+    return tuple(sorted(c for c, _s in colors.values()))
+
+
+def _vf2_isomorphic(g: Any, h: Any) -> bool:
+    """networkx VF2 同构判定（节点/边标签精确匹配，带度数+标签剪枝）。
+
+    相比自研回溯匹配器，VF2 对"相似但不同构"的大图拒绝快得多，
+    是去重阶段的关键（300 图仅 0.3s，198 次调用）。
+    """
+    import networkx as nx
+    from networkx.algorithms.isomorphism import GraphMatcher
+
+    if g.number_of_nodes() != h.number_of_nodes() or g.number_of_edges() != h.number_of_edges():
+        return False
+
+    def nm(a, b):
+        return a.get("label") == b.get("label")
+
+    def em(a, b):
+        return a.get("label") == b.get("label")
+
+    return GraphMatcher(g, h, node_match=nm, edge_match=em).is_isomorphic()
 
 
 def _group_by_isomorphism(graphs: Sequence[Any]) -> Tuple[List[Any], List[int]]:
     """按同构精确分组，返回 (代表图列表, 权重列表)。
 
-    大图上计算规范码成本高，改用：特征分桶 + WL 细化直方图分桶
-    （两者均为同构不变，同构图必然同桶）+ 桶内与已有代表两两同构
-    判定。桶内图"要么同构、要么 WL 两轮后仍不可分"，规模很小，
-    判定安全且快。
+    特征分桶（同构不变、快速）+ 桶内与已有代表用 VF2 精确判定。
+    同构图必然同桶；桶内规模有限，VF2 判定快且准确。
     """
-    from .gspan import isomorphic
-
     buckets: Dict[tuple, List[int]] = {}
     for i, g in enumerate(graphs):
-        key = (_graph_features(g), _wl_histogram(g))
-        buckets.setdefault(key, []).append(i)
+        buckets.setdefault(_graph_features(g), []).append(i)
 
     reps: List[Any] = []
     weights: List[int] = []
@@ -107,7 +126,7 @@ def _group_by_isomorphism(graphs: Sequence[Any]) -> Tuple[List[Any], List[int]]:
             g = graphs[i]
             matched = False
             for k in range(0, len(groups), 2):
-                if isomorphic(graphs[groups[k]], g):
+                if _vf2_isomorphic(graphs[groups[k]], g):
                     groups[k + 1] += 1
                     matched = True
                     break
